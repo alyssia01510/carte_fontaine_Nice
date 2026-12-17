@@ -1,0 +1,158 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Fontaines d'eau potable à Nice — Azur Climat Citoyen</title>
+
+  <!-- Chargement de Leaflet (CSS) -->
+  <link
+    rel="stylesheet"
+    href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
+  />
+
+  <style>
+    html, body, #map {
+      height: 100%;
+      width: 100%;
+      margin: 0;
+      padding: 0;
+      font-family: Arial, sans-serif;
+    }
+    .info-box {
+      padding: 8px 12px;
+      background: rgba(255, 255, 255, 0.92);
+      border-radius: 6px;
+      box-shadow: 0 2px 6px rgba(0,0,0,0.2);
+      line-height: 1.4;
+      font-size: 13px;
+    }
+    .info-box h4 {
+      margin: 0 0 4px 0;
+      font-size: 15px;
+      color: #0077B6;
+    }
+  </style>
+</head>
+<body>
+
+  <div id="map"></div>
+
+  <!-- Chargement de Leaflet (JavaScript) -->
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+
+  <script>
+    // 1. Initialisation de la carte centrée sur Nice
+    const map = L.map('map').setView([43.7102, 7.2620], 12);
+
+    // 2. Fond de carte OpenStreetMap
+    L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+      maxZoom: 19,
+      attribution: '&copy; OpenStreetMap contributors'
+    }).addTo(map);
+
+    // 3. Couleurs graduées pour la densité de fontaines au km²
+    function getColor(d) {
+      return d > 5.0 ? '#03045E' :
+             d > 3.5 ? '#0077B6' :
+             d > 2.0 ? '#00B4D8' :
+             d > 1.0 ? '#90E0EF' :
+                       '#CAF0F8';
+    }
+
+    // Groupes pour le contrôle des couches
+    const overlays = {};
+    const layerControl = L.control.layers(null, overlays, { collapsed: false }).addTo(map);
+
+    // 4. Chargement de la couche des SECTEURS
+    fetch('data/secteurs.geojson')
+      .then(response => response.json())
+      .then(data => {
+        const secteursLayer = L.geoJSON(data, {
+          style: function (feature) {
+            // Remplace 'dens_km2' si ta colonne a un autre nom dans QGIS
+            const densite = feature.properties.dens_km2 || 0;
+            return {
+              fillColor: getColor(densite),
+              weight: 1.5,
+              opacity: 1,
+              color: '#333333',
+              fillOpacity: 0.55
+            };
+          },
+         onEachFeature: function (feature, layer) {
+            const p = feature.properties;
+            // Remplace les noms après "p." par les noms exacts de ton GeoJSON
+            const nom = p.secteurs_Nice ?? p.NOM ?? 'Secteur';
+            const total = p.nb_points ?? ((p.nb_eaudans ?? 0) + (p.nb_eauhors ?? 0));
+            const dansParc = p.nb_eaudans ?? 'N/C';
+            const horsParc = p.nb_eauhors ?? 'N/C';
+            const densite = p.dens_eau !== undefined && p.dens_eau !== null
+              ? Number(p.dens_eau).toFixed(2)
+              : 'N/C';
+
+            layer.bindPopup(
+              `<strong>${nom}</strong><br>` +
+              `Total de fontaines : <b>${total}</b><br>` +
+              `Dans un parc/jardin : ${dansParc}<br>` +
+              `Hors parc/jardin : ${horsParc}<br>` +
+              `Densité : ${densite} fontaines/km²`
+            );
+          }
+        }).addTo(map);
+
+        layerControl.addOverlay(secteursLayer, 'Secteurs (densité/km²)');
+      });
+
+    // 5. Chargement des fontaines DANS les parcs/jardins
+    fetch('data/fontaines_parc.geojson')
+      .then(response => response.json())
+      .then(data => {
+        const parcLayer = L.geoJSON(data, {
+          pointToLayer: function (feature, latlng) {
+            return L.circleMarker(latlng, {
+              radius: 6,
+              fillColor: '#2D6A4F',
+              color: '#FFFFFF',
+              weight: 1.5,
+              opacity: 1,
+              fillOpacity: 0.9
+            });
+          },
+          onEachFeature: function (feature, layer) {
+            layer.bindPopup(
+              "Cette fontaine se situe dans un parc/jardin, son accès est alors limité à l'ouverture du parc/jardin."
+            );
+          }
+        }).addTo(map);
+
+        layerControl.addOverlay(parcLayer, 'Fontaines dans parcs/jardins');
+      });
+
+    // 6. Chargement des fontaines HORS parcs/jardins
+    fetch('data/fontaines_hors_parc.geojson')
+      .then(response => response.json())
+      .then(data => {
+        const horsParcLayer = L.geoJSON(data, {
+          pointToLayer: function (feature, latlng) {
+            return L.circleMarker(latlng, {
+              radius: 6,
+              fillColor: '#0077B6',
+              color: '#FFFFFF',
+              weight: 1.5,
+              opacity: 1,
+              fillOpacity: 0.9
+            });
+          },
+          onEachFeature: function (feature, layer) {
+            layer.bindPopup(
+              "Cette fontaine se situe dans un espace public, elle est alors accessible en principe à toute heure."
+            );
+          }
+        }).addTo(map);
+
+        layerControl.addOverlay(horsParcLayer, 'Fontaines hors parcs/jardins');
+      });
+  </script>
+</body>
+</html>
