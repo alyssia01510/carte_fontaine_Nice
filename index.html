@@ -65,13 +65,12 @@
     const layerControl = L.control.layers(null, overlays, { collapsed: false }).addTo(map);
 
     // 4. Chargement de la couche des SECTEURS
-    fetch('data/secteurs.geojson')
+    fetch('secteurs_Nice.geojson')
       .then(response => response.json())
       .then(data => {
         const secteursLayer = L.geoJSON(data, {
           style: function (feature) {
-            // Remplace 'dens_km2' si ta colonne a un autre nom dans QGIS
-            const densite = feature.properties.dens_km2 || 0;
+            const densite = feature.properties.dens_eau || 0;
             return {
               fillColor: getColor(densite),
               weight: 1.5,
@@ -82,7 +81,6 @@
           },
          onEachFeature: function (feature, layer) {
             const p = feature.properties;
-            // Remplace les noms après "p." par les noms exacts de ton GeoJSON
             const nom = p.secteurs_Nice ?? p.NOM ?? 'Secteur';
             const total = p.nb_points ?? ((p.nb_eaudans ?? 0) + (p.nb_eauhors ?? 0));
             const dansParc = p.nb_eaudans ?? 'N/C';
@@ -105,7 +103,7 @@
       });
 
     // 5. Chargement des fontaines DANS les parcs/jardins
-    fetch('data/fontaines_parc.geojson')
+    fetch('fontaine-eau_DANS_zone-verte.geojson')
       .then(response => response.json())
       .then(data => {
         const parcLayer = L.geoJSON(data, {
@@ -130,7 +128,7 @@
       });
 
     // 6. Chargement des fontaines HORS parcs/jardins
-    fetch('data/fontaines_hors_parc.geojson')
+    fetch('fontaine-eau_HORS_zone-verte.geojson')
       .then(response => response.json())
       .then(data => {
         const horsParcLayer = L.geoJSON(data, {
