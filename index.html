@@ -18,6 +18,21 @@
       padding: 0;
       font-family: Arial, sans-serif;
     }
+
+    /* Rendu OSM Standard inspiré des réglages QGIS (Teinte / Coloriser ~70%) */
+    .leaflet-tile-pane .osm-qgis-tinted {
+      filter: grayscale(0.45) contrast(0.94) brightness(1.04);
+    }
+    .osm-colorize-overlay {
+      position: absolute;
+      inset: 0;
+      background: #b8a4aa;
+      mix-blend-mode: color;
+      opacity: 0.70;
+      pointer-events: none;
+      z-index: 250;
+    }
+
     .info-box {
       padding: 8px 12px;
       background: rgba(255, 255, 255, 0.92);
@@ -30,6 +45,61 @@
       margin: 0 0 4px 0;
       font-size: 15px;
       color: #0077B6;
+    }
+.legend {
+      background: rgba(255, 255, 255, 0.94);
+      padding: 10px 12px;
+      border-radius: 6px;
+      box-shadow: 0 2px 6px rgba(0, 0, 0, 0.25);
+      font-size: 12px;
+      line-height: 1.5;
+      color: #222;
+      max-width: 220px;
+    }
+    .legend h4 {
+      margin: 0 0 6px 0;
+      font-size: 13px;
+      color: #0077B6;
+      border-bottom: 1px solid #e0e0e0;
+      padding-bottom: 3px;
+    }
+    .legend-item {
+      display: flex;
+      align-items: center;
+      margin: 3px 0;
+    }
+    .legend-symbol {
+      display: inline-block;
+      width: 16px;
+      height: 14px;
+      margin-right: 8px;
+      flex-shrink: 0;
+      border: 1px solid #444;
+    }
+    .legend-dot {
+      width: 12px;
+      height: 12px;
+      border-radius: 50%;
+      border: 1.5px solid #fff;
+      box-shadow: 0 0 0 1px #555;
+      margin-left: 2px;
+      margin-right: 10px;
+    }
+    .legend-hatch-rose {
+      border: 1.5px solid #c2185b;
+      background: repeating-linear-gradient(
+        -45deg,
+        rgba(244, 143, 177, 0.22),
+        rgba(244, 143, 177, 0.22) 3px,
+        #d81b60 3px,
+        #d81b60 5px
+      );
+    }
+    .legend-subtitle {
+      font-weight: bold;
+      margin: 7px 0 3px 0;
+      font-size: 11.5px;
+      color: #333;
     }
   </style>
 </head>
@@ -44,11 +114,31 @@
     // 1. Initialisation de la carte centrée sur Nice
     const map = L.map('map').setView([43.7102, 7.2620], 12);
 
-    // 2. Fond de carte sans clé API (Esri WorldStreetMap)
-    L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}', {
+    // 2. Fond OSM Standard + repli automatique si blocage 403
+    const osmLayer = L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
       maxZoom: 19,
-      attribution: 'Tiles &copy; Esri'
+      className: 'osm-qgis-tinted',
+      attribution: '&copy; OpenStreetMap contributors'
     }).addTo(map);
+
+    const fallbackLayer = L.tileLayer(
+      'https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}',
+      { maxZoom: 19, className: 'osm-qgis-tinted', attribution: 'Tiles &copy; Esri' }
+    );
+
+    let tileErrors = 0;
+    osmLayer.on('tileerror', () => {
+      tileErrors++;
+      if (tileErrors >= 4 && !map.hasLayer(fallbackLayer)) {
+        map.removeLayer(osmLayer);
+        fallbackLayer.addTo(map);
+      }
+    });
+
+    // Voile de colorisation (équivalent "Coloriser" / Force 70% de QGIS)
+    const colorizeDiv = document.createElement('div');
+    colorizeDiv.className = 'osm-colorize-overlay';
+    map.getPanes().tilePane.appendChild(colorizeDiv);
 
     // 3. Ordre d'affichage (z-index) des couches
     map.createPane('pane-secteurs').style.zIndex = 410;
@@ -56,41 +146,45 @@
     map.createPane('pane-parcs').style.zIndex = 430;
     map.createPane('pane-fontaines').style.zIndex = 450;
 
-    // Motif SVG rose hachuré pour les zones tampons
-    function ensureRoseHatchPattern() {
-      const svg = map.getPanes().overlayPane.querySelector('svg');
-      if (!svg) return;
+    // Motif SVG hachuré rose injecté dans le SVG du pane-tampon
+    function ensureRoseHatchInTamponPane() {
+      const tamponPane = map.getPane('pane-tampon');
+      const svg = tamponPane ? tamponPane.querySelector('svg') : null;
+      if (!svg) return null;
+
       let defs = svg.querySelector('defs');
       if (!defs) {
         defs = document.createElementNS('http://www.w3.org/2000/svg', 'defs');
         svg.prepend(defs);
       }
+
       if (!svg.querySelector('#hatch-rose-300m')) {
         const pattern = document.createElementNS('http://www.w3.org/2000/svg', 'pattern');
         pattern.setAttribute('id', 'hatch-rose-300m');
-        pattern.setAttribute('width', '10');
-        pattern.setAttribute('height', '10');
+        pattern.setAttribute('width', '9');
+        pattern.setAttribute('height', '9');
         pattern.setAttribute('patternTransform', 'rotate(45 0 0)');
         pattern.setAttribute('patternUnits', 'userSpaceOnUse');
 
         const bg = document.createElementNS('http://www.w3.org/2000/svg', 'rect');
-        bg.setAttribute('width', '10');
-        bg.setAttribute('height', '10');
-        bg.setAttribute('fill', '#FF85B3');
-        bg.setAttribute('fill-opacity', '0.22');
+        bg.setAttribute('width', '9');
+        bg.setAttribute('height', '9');
+        bg.setAttribute('fill', '#f48fb1');
+        bg.setAttribute('fill-opacity', '0.18');
 
         const line = document.createElementNS('http://www.w3.org/2000/svg', 'line');
         line.setAttribute('x1', '0');
         line.setAttribute('y1', '0');
         line.setAttribute('x2', '0');
-        line.setAttribute('y2', '10');
-        line.setAttribute('stroke', '#D81B60');
-        line.setAttribute('stroke-width', '3');
+        line.setAttribute('y2', '9');
+        line.setAttribute('stroke', '#d81b60');
+        line.setAttribute('stroke-width', '2.6');
 
         pattern.appendChild(bg);
         pattern.appendChild(line);
         defs.appendChild(pattern);
       }
+      return svg;
     }
 
     // 4. Couleurs graduées pour la densité de fontaines au km²
@@ -110,9 +204,7 @@
       for (const pt of pointsCollection.features) {
         if (!pt.geometry) continue;
         try {
-          if (turf.booleanPointInPolygon(pt, polyFeature)) {
-            count++;
-          }
+          if (turf.booleanPointInPolygon(pt, polyFeature)) count++;
         } catch (e) {}
       }
       return count;
@@ -136,7 +228,6 @@
       ]);
       if (direct !== undefined) return String(direct);
 
-      // Recherche souple si QGIS a renommé ou préfixé la colonne
       for (const [key, val] of Object.entries(p || {})) {
         if (/secteur|nom|libelle|quartier/i.test(key) && val !== null && String(val).trim() !== '') {
           return String(val);
@@ -204,32 +295,36 @@
       }).addTo(map);
       layerControl.addOverlay(secteursLayer, 'Secteurs (densité/km²)');
 
-      // 6. Zone tampon 300 m (rose hachuré)
+      // 6. Zone tampon 300 m (remplissage hachuré rose)
       if (tamponData) {
         const tamponLayer = L.geoJSON(tamponData, {
           pane: 'pane-tampon',
           style: {
-            color: '#C2185B',
-            weight: 1.5,
-            fillColor: '#FF85B3',
-            fillOpacity: 0.35
+            color: '#c2185b',
+            weight: 1.6,
+            fillColor: '#f48fb1',
+            fillOpacity: 0.85
           },
           onEachFeature: function (feature, layer) {
             layer.bindPopup('Zone tampon de 300 m autour des fontaines d\'eau potable.');
           }
         }).addTo(map);
 
-        const applyHatch = () => {
-          ensureRoseHatchPattern();
+        const applyRoseHatch = () => {
+          const svg = ensureRoseHatchInTamponPane();
+          if (!svg) return;
           tamponLayer.eachLayer(l => {
             if (l._path) {
               l._path.setAttribute('fill', 'url(#hatch-rose-300m)');
-              l._path.setAttribute('fill-opacity', '0.9');
+              l._path.setAttribute('fill-opacity', '0.95');
             }
           });
         };
-        map.whenReady(applyHatch);
-        map.on('zoomend moveend layeradd', applyHatch);
+
+        requestAnimationFrame(applyRoseHatch);
+        map.on('zoomend moveend layeradd overlayadd', () => {
+          requestAnimationFrame(applyRoseHatch);
+        });
 
         layerControl.addOverlay(tamponLayer, 'Zone tampon 300 m');
       }
@@ -312,6 +407,56 @@
       }).addTo(map);
       layerControl.addOverlay(horsParcLayer, 'Fontaines hors parcs/jardins');
     });
+// Légende style QGIS (en bas à droite)
+    const legend = L.control({ position: 'bottomright' });
+
+    legend.onAdd = function () {
+      const div = L.DomUtil.create('div', 'legend');
+
+      // À adapter avec tes bornes et couleurs EXACTES de QGIS :
+      const classes = [
+        { color: '#CAF0F8', label: '0 – 1,0' },
+        { color: '#90E0EF', label: '1,0 – 2,0' },
+        { color: '#00B4D8', label: '2,0 – 3,5' },
+        { color: '#0077B6', label: '3,5 – 5,0' },
+        { color: '#03045E', label: '> 5,0' }
+      ];
+
+      let html = `
+        <h4>Légende</h4>
+        <div class="legend-item">
+          <span class="legend-symbol legend-dot" style="background:#2D6A4F;"></span>
+          <span>Fontaine dans un parc/jardin</span>
+        </div>
+        <div class="legend-item">
+          <span class="legend-symbol legend-dot" style="background:#0077B6;"></span>
+          <span>Fontaine hors parc/jardin</span>
+        </div>
+        <div class="legend-item">
+          <span class="legend-symbol" style="background:#52B788; border-color:#1B4332; opacity:0.8;"></span>
+          <span>Parcs &amp; jardins urbains</span>
+        </div>
+        <div class="legend-item">
+          <span class="legend-symbol legend-hatch-rose"></span>
+          <span>Zone tampon 300 m</span>
+        </div>
+        <div class="legend-subtitle">Densité de fontaines (/km²)</div>
+      `;
+
+      classes.forEach(c => {
+        html += `
+          <div class="legend-item">
+            <span class="legend-symbol" style="background:${c.color}; opacity:0.75;"></span>
+            <span>${c.label}</span>
+          </div>
+        `;
+      });
+
+      div.innerHTML = html;
+      return div;
+    };
+
+    legend.addTo(map);
   </script>
 </body>
 </html>
