@@ -5,7 +5,6 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Fontaines d'eau potable à Nice — Azur Climat Citoyen</title>
 
-  <!-- Chargement de Leaflet (CSS) -->
   <link
     rel="stylesheet"
     href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
@@ -38,20 +37,26 @@
 
   <div id="map"></div>
 
-  <!-- Chargement de Leaflet (JavaScript) -->
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+  <script src="https://unpkg.com/@turf/turf@6/turf.min.js"></script>
 
   <script>
     // 1. Initialisation de la carte centrée sur Nice
     const map = L.map('map').setView([43.7102, 7.2620], 12);
 
-    // 2. Fond de carte OpenStreetMap
-    L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+    // 2. Fond de carte
+    L.tileLayer('https://{s}.basemaps.cartocdn.com/light_all/{z}/{x}/{y}{r}.png', {
       maxZoom: 19,
-      attribution: '&copy; OpenStreetMap contributors'
+      attribution: '&copy; OpenStreetMap contributors &copy; CARTO'
     }).addTo(map);
 
-    // 3. Couleurs graduées pour la densité de fontaines au km²
+    // 3. Ordre d'affichage (z-index) des couches
+    map.createPane('pane-secteurs').style.zIndex = 410;
+    map.createPane('pane-tampon').style.zIndex = 420;
+    map.createPane('pane-parcs').style.zIndex = 430;
+    map.createPane('pane-fontaines').style.zIndex = 450;
+
+    // 4. Couleurs graduées pour la densité de fontaines au km²
     function getColor(d) {
       return d > 5.0 ? '#03045E' :
              d > 3.5 ? '#0077B6' :
@@ -60,97 +65,190 @@
                        '#CAF0F8';
     }
 
-    // Groupes pour le contrôle des couches
-    const overlays = {};
-    const layerControl = L.control.layers(null, overlays, { collapsed: false }).addTo(map);
+    const layerControl = L.control.layers(null, {}, { collapsed: false }).addTo(map);
 
-    // 4. Chargement de la couche des SECTEURS
-    fetch('secteurs_Nice.geojson')
-      .then(response => response.json())
-      .then(data => {
-        const secteursLayer = L.geoJSON(data, {
-          style: function (feature) {
-            const densite = feature.properties.dens_eau || 0;
-            return {
-              fillColor: getColor(densite),
-              weight: 1.5,
-              opacity: 1,
-              color: '#333333',
-              fillOpacity: 0.55
-            };
-          },
-         onEachFeature: function (feature, layer) {
-            const p = feature.properties;
-            const nom = p.secteurs_Nice ?? p.NOM ?? 'Secteur';
-            const total = p.nb_points ?? ((p.nb_eaudans ?? 0) + (p.nb_eauhors ?? 0));
-            const dansParc = p.nb_eaudans ?? 'N/C';
-            const horsParc = p.nb_eauhors ?? 'N/C';
-            const densite = p.dens_eau !== undefined && p.dens_eau !== null
-              ? Number(p.dens_eau).toFixed(2)
-              : 'N/C';
-
-            layer.bindPopup(
-              `<strong>${nom}</strong><br>` +
-              `Total de fontaines : <b>${total}</b><br>` +
-              `Dans un parc/jardin : ${dansParc}<br>` +
-              `Hors parc/jardin : ${horsParc}<br>` +
-              `Densité : ${densite} fontaines/km²`
-            );
+    // Helpers de comptage spatial (fallback si les attributs QGIS sont absents)
+    function countPointsInPolygon(polyFeature, pointsCollection) {
+      if (!pointsCollection || !pointsCollection.features || !polyFeature) return 0;
+      let count = 0;
+      for (const pt of pointsCollection.features) {
+        if (!pt.geometry) continue;
+        try {
+          if (turf.booleanPointInPolygon(pt, polyFeature)) {
+            count++;
           }
-        }).addTo(map);
+        } catch (e) {
+          // Ignore les géométries invalides isolées
+        }
+      }
+      return count;
+    }
 
-        layerControl.addOverlay(secteursLayer, 'Secteurs (densité/km²)');
-      });
+    function firstDefined(obj, keys) {
+      if (!obj) return undefined;
+      for (const k of keys) {
+        if (obj[k] !== undefined && obj[k] !== null && obj[k] !== '') {
+          return obj[k];
+        }
+      }
+      return undefined;
+    }
 
-    // 5. Chargement des fontaines DANS les parcs/jardins
-    fetch('fontaine-eau_DANS_zone-verte.geojson')
-      .then(response => response.json())
-      .then(data => {
-        const parcLayer = L.geoJSON(data, {
-          pointToLayer: function (feature, latlng) {
-            return L.circleMarker(latlng, {
-              radius: 6,
-              fillColor: '#2D6A4F',
-              color: '#FFFFFF',
-              weight: 1.5,
-              opacity: 1,
-              fillOpacity: 0.9
-            });
+    // Chargement parallèle des GeoJSON
+    Promise.all([
+      fetch('secteurs_Nice.geojson').then(r => r.json()),
+      fetch('zone-tampon-eau_300m_cut.geojson').then(r => r.ok ? r.json() : null).catch(() => null),
+      fetch('parcs-jardins-urbains.geojson').then(r => r.ok ? r.json() : null).catch(() => null),
+      fetch('fontaine-eau_DANS_zone-verte.geojson').then(r => r.json()),
+      fetch('fontaine-eau_HORS_zone-verte.geojson').then(r => r.json())
+    ]).then(([secteursData, tamponData, parcsData, dansParcData, horsParcData]) => {
+
+      // 5. Secteurs
+      const secteursLayer = L.geoJSON(secteursData, {
+        pane: 'pane-secteurs',
+        style: function (feature) {
+          const p = feature.properties || {};
+          const densite = Number(firstDefined(p, ['dens_eau', 'dens_km2', 'densite']) ?? 0);
+          return {
+            fillColor: getColor(densite),
+            weight: 1.5,
+            opacity: 1,
+            color: '#333333',
+            fillOpacity: 0.55
+          };
+        },
+        onEachFeature: function (feature, layer) {
+          const p = feature.properties || {};
+          const nom = firstDefined(p, ['secteurs_Nice', 'NOM', 'nom', 'Name']) ?? 'Secteur';
+
+          const attrDans = firstDefined(p, ['nb_eaudans', 'nb_parc', 'font_parc']);
+          const attrHors = firstDefined(p, ['nb_eauhors', 'nb_hors_parc', 'font_hors']);
+
+          const dansParc = attrDans !== undefined
+            ? Number(attrDans)
+            : countPointsInPolygon(feature, dansParcData);
+
+          const horsParc = attrHors !== undefined
+            ? Number(attrHors)
+            : countPointsInPolygon(feature, horsParcData);
+
+          const attrTotal = firstDefined(p, ['nb_points', 'total', 'nb_font']);
+          const total = attrTotal !== undefined ? Number(attrTotal) : (dansParc + horsParc);
+
+          let densiteNum = firstDefined(p, ['dens_eau', 'dens_km2', 'densite']);
+          if (densiteNum === undefined || densiteNum === null || Number.isNaN(Number(densiteNum))) {
+            const areaKm2 = turf.area(feature) / 1e6;
+            densiteNum = areaKm2 > 0 ? total / areaKm2 : null;
+          }
+          const densiteTxt = densiteNum !== null ? Number(densiteNum).toFixed(2) : 'N/C';
+
+          layer.bindPopup(
+            `<strong>${nom}</strong><br>` +
+            `Total de fontaines : <b>${total}</b><br>` +
+            `Dans un parc/jardin : <b>${dansParc}</b><br>` +
+            `Hors parc/jardin : <b>${horsParc}</b><br>` +
+            `Densité : ${densiteTxt} fontaines/km²`
+          );
+        }
+      }).addTo(map);
+      layerControl.addOverlay(secteursLayer, 'Secteurs (densité/km²)');
+
+      // 6. Zone tampon 300 m
+      if (tamponData) {
+        const tamponLayer = L.geoJSON(tamponData, {
+          pane: 'pane-tampon',
+          style: {
+            color: '#0096C7',
+            weight: 1.2,
+            fillColor: '#48CAE4',
+            fillOpacity: 0.22,
+            dashArray: '4 4'
           },
           onEachFeature: function (feature, layer) {
-            layer.bindPopup(
-              "Cette fontaine se situe dans un parc/jardin, son accès est alors limité à l'ouverture du parc/jardin."
-            );
+            layer.bindPopup('Zone tampon de 300 m autour des fontaines d\'eau potable.');
           }
         }).addTo(map);
+        layerControl.addOverlay(tamponLayer, 'Zone tampon 300 m');
+      }
 
-        layerControl.addOverlay(parcLayer, 'Fontaines dans parcs/jardins');
-      });
+      // 7. Parcs et jardins urbains + nombre de fontaines à l'intérieur
+      if (parcsData) {
+        const allFontaines = {
+          type: 'FeatureCollection',
+          features: [
+            ...(dansParcData?.features || []),
+            ...(horsParcData?.features || [])
+          ]
+        };
 
-    // 6. Chargement des fontaines HORS parcs/jardins
-    fetch('fontaine-eau_HORS_zone-verte.geojson')
-      .then(response => response.json())
-      .then(data => {
-        const horsParcLayer = L.geoJSON(data, {
-          pointToLayer: function (feature, latlng) {
-            return L.circleMarker(latlng, {
-              radius: 6,
-              fillColor: '#0077B6',
-              color: '#FFFFFF',
-              weight: 1.5,
-              opacity: 1,
-              fillOpacity: 0.9
-            });
+        const parcsLayer = L.geoJSON(parcsData, {
+          pane: 'pane-parcs',
+          style: {
+            color: '#1B4332',
+            weight: 1.5,
+            fillColor: '#52B788',
+            fillOpacity: 0.45
           },
           onEachFeature: function (feature, layer) {
+            const p = feature.properties || {};
+            const nomParc = firstDefined(p, ['nom', 'NOM', 'name', 'libelle', 'LIBELLE']) ?? 'Parc / jardin';
+            const nbDansParc = countPointsInPolygon(feature, dansParcData);
+            const nbTotalParc = countPointsInPolygon(feature, allFontaines);
+
             layer.bindPopup(
-              "Cette fontaine se situe dans un espace public, elle est alors accessible en principe à toute heure."
+              `<strong>${nomParc}</strong><br>` +
+              `Fontaines (catégorie parc) : <b>${nbDansParc}</b><br>` +
+              `Total fontaines dans l'emprise : <b>${nbTotalParc}</b>`
             );
           }
         }).addTo(map);
+        layerControl.addOverlay(parcsLayer, 'Parcs & jardins urbains');
+      }
 
-        layerControl.addOverlay(horsParcLayer, 'Fontaines hors parcs/jardins');
-      });
+      // 8. Fontaines DANS les parcs/jardins (au-dessus)
+      const parcLayer = L.geoJSON(dansParcData, {
+        pane: 'pane-fontaines',
+        pointToLayer: function (feature, latlng) {
+          return L.circleMarker(latlng, {
+            pane: 'pane-fontaines',
+            radius: 6,
+            fillColor: '#2D6A4F',
+            color: '#FFFFFF',
+            weight: 1.5,
+            opacity: 1,
+            fillOpacity: 0.95
+          });
+        },
+        onEachFeature: function (feature, layer) {
+          layer.bindPopup(
+            "Cette fontaine se situe dans un parc/jardin, son accès est alors limité à l'ouverture du parc/jardin."
+          );
+        }
+      }).addTo(map);
+      layerControl.addOverlay(parcLayer, 'Fontaines dans parcs/jardins');
+
+      // 9. Fontaines HORS parcs/jardins (au-dessus)
+      const horsParcLayer = L.geoJSON(horsParcData, {
+        pane: 'pane-fontaines',
+        pointToLayer: function (feature, latlng) {
+          return L.circleMarker(latlng, {
+            pane: 'pane-fontaines',
+            radius: 6,
+            fillColor: '#0077B6',
+            color: '#FFFFFF',
+            weight: 1.5,
+            opacity: 1,
+            fillOpacity: 0.95
+          });
+        },
+        onEachFeature: function (feature, layer) {
+          layer.bindPopup(
+            "Cette fontaine se situe dans un espace public, elle est alors accessible en principe à toute heure."
+          );
+        }
+      }).addTo(map);
+      layerControl.addOverlay(horsParcLayer, 'Fontaines hors parcs/jardins');
+    });
   </script>
 </body>
 </html>
