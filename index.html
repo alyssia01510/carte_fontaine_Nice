@@ -44,10 +44,10 @@
     // 1. Initialisation de la carte centrée sur Nice
     const map = L.map('map').setView([43.7102, 7.2620], 12);
 
-    // 2. Fond de carte
-    L.tileLayer('https://{s}.basemaps.cartocdn.com/light_all/{z}/{x}/{y}{r}.png', {
+    // 2. Fond de carte sans clé API (Esri WorldStreetMap)
+    L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}', {
       maxZoom: 19,
-      attribution: '&copy; OpenStreetMap contributors &copy; CARTO'
+      attribution: 'Tiles &copy; Esri'
     }).addTo(map);
 
     // 3. Ordre d'affichage (z-index) des couches
@@ -55,6 +55,43 @@
     map.createPane('pane-tampon').style.zIndex = 420;
     map.createPane('pane-parcs').style.zIndex = 430;
     map.createPane('pane-fontaines').style.zIndex = 450;
+
+    // Motif SVG rose hachuré pour les zones tampons
+    function ensureRoseHatchPattern() {
+      const svg = map.getPanes().overlayPane.querySelector('svg');
+      if (!svg) return;
+      let defs = svg.querySelector('defs');
+      if (!defs) {
+        defs = document.createElementNS('http://www.w3.org/2000/svg', 'defs');
+        svg.prepend(defs);
+      }
+      if (!svg.querySelector('#hatch-rose-300m')) {
+        const pattern = document.createElementNS('http://www.w3.org/2000/svg', 'pattern');
+        pattern.setAttribute('id', 'hatch-rose-300m');
+        pattern.setAttribute('width', '10');
+        pattern.setAttribute('height', '10');
+        pattern.setAttribute('patternTransform', 'rotate(45 0 0)');
+        pattern.setAttribute('patternUnits', 'userSpaceOnUse');
+
+        const bg = document.createElementNS('http://www.w3.org/2000/svg', 'rect');
+        bg.setAttribute('width', '10');
+        bg.setAttribute('height', '10');
+        bg.setAttribute('fill', '#FF85B3');
+        bg.setAttribute('fill-opacity', '0.22');
+
+        const line = document.createElementNS('http://www.w3.org/2000/svg', 'line');
+        line.setAttribute('x1', '0');
+        line.setAttribute('y1', '0');
+        line.setAttribute('x2', '0');
+        line.setAttribute('y2', '10');
+        line.setAttribute('stroke', '#D81B60');
+        line.setAttribute('stroke-width', '3');
+
+        pattern.appendChild(bg);
+        pattern.appendChild(line);
+        defs.appendChild(pattern);
+      }
+    }
 
     // 4. Couleurs graduées pour la densité de fontaines au km²
     function getColor(d) {
@@ -67,7 +104,6 @@
 
     const layerControl = L.control.layers(null, {}, { collapsed: false }).addTo(map);
 
-    // Helpers de comptage spatial (fallback si les attributs QGIS sont absents)
     function countPointsInPolygon(polyFeature, pointsCollection) {
       if (!pointsCollection || !pointsCollection.features || !polyFeature) return 0;
       let count = 0;
@@ -77,9 +113,7 @@
           if (turf.booleanPointInPolygon(pt, polyFeature)) {
             count++;
           }
-        } catch (e) {
-          // Ignore les géométries invalides isolées
-        }
+        } catch (e) {}
       }
       return count;
     }
@@ -87,14 +121,30 @@
     function firstDefined(obj, keys) {
       if (!obj) return undefined;
       for (const k of keys) {
-        if (obj[k] !== undefined && obj[k] !== null && obj[k] !== '') {
+        if (obj[k] !== undefined && obj[k] !== null && String(obj[k]).trim() !== '') {
           return obj[k];
         }
       }
       return undefined;
     }
 
-    // Chargement parallèle des GeoJSON
+    function getSecteurNom(p, fallbackIndex) {
+      const direct = firstDefined(p, [
+        'secteurs_Nice', 'Secteurs_Nice', 'secteurs_nice',
+        'Secteurs_N', 'SECTEUR', 'secteur', 'SECTEURS',
+        'NOM', 'nom', 'Name', 'name', 'LIBELLE', 'libelle'
+      ]);
+      if (direct !== undefined) return String(direct);
+
+      // Recherche souple si QGIS a renommé ou préfixé la colonne
+      for (const [key, val] of Object.entries(p || {})) {
+        if (/secteur|nom|libelle|quartier/i.test(key) && val !== null && String(val).trim() !== '') {
+          return String(val);
+        }
+      }
+      return `Secteur ${fallbackIndex + 1}`;
+    }
+
     Promise.all([
       fetch('secteurs_Nice.geojson').then(r => r.json()),
       fetch('zone-tampon-eau_300m_cut.geojson').then(r => r.ok ? r.json() : null).catch(() => null),
@@ -119,7 +169,8 @@
         },
         onEachFeature: function (feature, layer) {
           const p = feature.properties || {};
-          const nom = firstDefined(p, ['secteurs_Nice', 'NOM', 'nom', 'Name']) ?? 'Secteur';
+          const idx = (secteursData.features || []).indexOf(feature);
+          const nom = getSecteurNom(p, idx);
 
           const attrDans = firstDefined(p, ['nb_eaudans', 'nb_parc', 'font_parc']);
           const attrHors = firstDefined(p, ['nb_eauhors', 'nb_hors_parc', 'font_hors']);
@@ -153,25 +204,37 @@
       }).addTo(map);
       layerControl.addOverlay(secteursLayer, 'Secteurs (densité/km²)');
 
-      // 6. Zone tampon 300 m
+      // 6. Zone tampon 300 m (rose hachuré)
       if (tamponData) {
         const tamponLayer = L.geoJSON(tamponData, {
           pane: 'pane-tampon',
           style: {
-            color: '#0096C7',
-            weight: 1.2,
-            fillColor: '#48CAE4',
-            fillOpacity: 0.22,
-            dashArray: '4 4'
+            color: '#C2185B',
+            weight: 1.5,
+            fillColor: '#FF85B3',
+            fillOpacity: 0.35
           },
           onEachFeature: function (feature, layer) {
             layer.bindPopup('Zone tampon de 300 m autour des fontaines d\'eau potable.');
           }
         }).addTo(map);
+
+        const applyHatch = () => {
+          ensureRoseHatchPattern();
+          tamponLayer.eachLayer(l => {
+            if (l._path) {
+              l._path.setAttribute('fill', 'url(#hatch-rose-300m)');
+              l._path.setAttribute('fill-opacity', '0.9');
+            }
+          });
+        };
+        map.whenReady(applyHatch);
+        map.on('zoomend moveend layeradd', applyHatch);
+
         layerControl.addOverlay(tamponLayer, 'Zone tampon 300 m');
       }
 
-      // 7. Parcs et jardins urbains + nombre de fontaines à l'intérieur
+      // 7. Parcs et jardins urbains
       if (parcsData) {
         const allFontaines = {
           type: 'FeatureCollection',
